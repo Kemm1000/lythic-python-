@@ -1,402 +1,218 @@
-"""
-Apple-Music-style lyric player (pygame-ce).
-
-Cài thư viện:   pip install pygame-ce numpy opencv-python
-Chạy:           python apple_lyrics.py
-
-Phím:  SPACE = tạm dừng / tiếp tục    <- / -> = lùi / tới 5 giây    ESC = thoát
-
-Cần (đều tùy chọn, thiếu cái nào chương trình vẫn chạy):
-  AUDIO_PATH  file nhạc (mp3/ogg/wav)
-  VIDEO_PATH  video nền (lặp lại khi hết)
-  LRC_PATH    file lời dạng .lrc, ví dụ dòng:  [00:12.50]Lời bài hát ở đây
-Nếu không có LRC_PATH thì dùng DEMO_LYRICS bên dưới; hãy thay bằng lời của bạn.
-"""
-import bisect
-import math
-import os
-import re
-import sys
-
-import numpy as np
-import pygame
-
-try:
-    import cv2
-except ImportError:  # không có OpenCV -> dùng nền màu đặc
-    cv2 = None
-
-# ============================ CẤU HÌNH ============================
-WIDTH, HEIGHT = 1280, 720
-FPS = 60
-
-AUDIO_PATH = "song.mp3"
-VIDEO_PATH = "background.mp4"
-LRC_PATH = "lyrics.lrc"
-
-FONT_PATHS = [
-    "C:/Windows/Fonts/pala.ttf",                      # Palatino Linotype
-    "/usr/share/fonts/truetype/dejavu/DejaVuSerif.ttf",
-    "/System/Library/Fonts/Supplemental/Georgia.ttf",
-]
-FONT_SIZE = 46
-HINT_FONT_SIZE = 20
-
-BG_COLOR = (6, 10, 18)
-TEXT_COLOR = (235, 240, 250)
-DIM_ALPHA = 110            # độ tối phủ lên video nền (0-255)
-VIGNETTE_STRENGTH = 0.7
-
-ACTIVE_SCALE = 1.0
-INACTIVE_SCALE = 0.72
-INACTIVE_ALPHA = 110       # độ sáng dòng liền kề dòng đang hát
-ALPHA_STEP = 30            # mỗi dòng xa hơn thì mờ thêm bấy nhiêu
-VISIBLE_RANGE = 3          # hiện tối đa bấy nhiêu dòng mỗi phía
-LINE_GAP = 26              # khoảng cách giữa các dòng (px)
-MAX_TEXT_WIDTH = int(WIDTH * 0.75)
-SMOOTHING = 9.0            # càng lớn animation càng nhanh
-LAST_LINE_DURATION = 5.0   # giây
-
-# Lời mẫu (thời điểm giây, nội dung). Thay bằng lời bài hát của bạn.
-DEMO_LYRICS = [
-    (2.0, "Dòng lời số một"),
-    (5.0, "Dòng lời số hai, thay bằng lời bài hát của bạn"),
-    (8.0, "Hoặc đặt file lyrics.lrc cạnh chương trình"),
-    (11.0, "Dòng đang hát sẽ sáng và to hơn"),
-    (14.0, "Các dòng xung quanh mờ dần"),
-    (17.0, "Kết thúc"),
-]
-
-# ============================ LỜI BÀI HÁT ============================
-_LRC_STAMP = re.compile(r"\[(\d+):(\d+(?:\.\d+)?)\]")
-
-
-def parse_lrc(text):
-    """Đọc nội dung .lrc -> danh sách (giây, lời) đã sắp xếp theo thời gian."""
-    out = []
-    for raw in text.splitlines():
-        stamps = _LRC_STAMP.findall(raw)
-        lyric = _LRC_STAMP.sub("", raw).strip()
-        if not stamps or not lyric:
-            continue
-        for minutes, seconds in stamps:
-            out.append((int(minutes) * 60 + float(seconds), lyric))
-    out.sort(key=lambda item: item[0])
-    return out
-
-
-def load_lyrics():
-    if os.path.exists(LRC_PATH):
-        with open(LRC_PATH, encoding="utf-8-sig") as f:
-            parsed = parse_lrc(f.read())
-        if parsed:
-            return parsed
-        print(f"[!] {LRC_PATH} không có dòng hợp lệ, dùng lời mẫu.")
-    return DEMO_LYRICS
-
-
-# ============================ VẼ CHỮ ============================
-def load_font(size):
-    for path in FONT_PATHS:
-        if os.path.exists(path):
-            print(f"Đang dùng font: {path}")
-            return pygame.font.Font(path, size)
-    print("Không thấy font trong FONT_PATHS, dùng font hệ thống.")
-    return pygame.font.SysFont("georgia,timesnewroman,dejavuserif", size)
-
-
-def render_wrapped(text, font, color, max_width):
-    """Render một dòng lời, tự xuống dòng nếu quá rộng, căn giữa."""
-    rows, current = [], ""
-    for word in text.split():
-        trial = f"{current} {word}".strip()
-        if not current or font.size(trial)[0] <= max_width:
-            current = trial
-        else:
-            rows.append(current)
-            current = word
-    rows.append(current)
-
-    rendered = [font.render(row, True, color) for row in rows]
-    width = max(r.get_width() for r in rendered)
-    height = sum(r.get_height() for r in rendered)
-    surf = pygame.Surface((width, height), pygame.SRCALPHA)
-    y = 0
-    for r in rendered:
-        surf.blit(r, ((width - r.get_width()) // 2, y))
-        y += r.get_height()
-    return surf
-
-
-class Lyric:
-    """Một dòng lời, tự làm mượt vị trí / kích thước / độ mờ về giá trị đích."""
-
-    def __init__(self, start, end, text, font):
-        self.start = start
-        self.end = end
-        self.text = text
-        self.surf = render_wrapped(text, font, TEXT_COLOR, MAX_TEXT_WIDTH)
-        self.y = self.ty = HEIGHT / 2
-        self.scale = self.tscale = INACTIVE_SCALE
-        self.alpha = self.talpha = 0.0
-
-    def set_target(self, y, scale, alpha, instant=False):
-        self.ty, self.tscale, self.talpha = y, scale, alpha
-        if instant:
-            self.y, self.scale, self.alpha = y, scale, alpha
-
-    def update(self, dt):
-        k = 1.0 - math.exp(-SMOOTHING * dt)
-        self.y += (self.ty - self.y) * k
-        self.scale += (self.tscale - self.scale) * k
-        self.alpha += (self.talpha - self.alpha) * k
-
-    def draw(self, screen):
-        if self.alpha < 2:
-            return
-        w, h = self.surf.get_size()
-        if abs(self.scale - 1.0) > 0.005:
-            surf = pygame.transform.smoothscale(
-                self.surf, (max(1, int(w * self.scale)), max(1, int(h * self.scale)))
-            )
-        else:
-            surf = self.surf
-        rect = surf.get_rect(center=(WIDTH // 2, int(self.y)))
-        if rect.bottom < 0 or rect.top > HEIGHT:
-            return
-        surf.set_alpha(int(self.alpha))
-        screen.blit(surf, rect)
-
-
-def build_lines(lyrics, font):
-    lines = []
-    for i, (start, text) in enumerate(lyrics):
-        end = lyrics[i + 1][0] if i + 1 < len(lyrics) else start + LAST_LINE_DURATION
-        lines.append(Lyric(start, end, text, font))
-    return lines
-
-
-def assign_targets(lines, active, instant=False):
-    """Đặt vị trí / kích thước / độ mờ đích cho mọi dòng, dòng `active` nằm giữa màn hình.
-    active = -1 nghĩa là chưa tới dòng nào: dòng đầu nằm giữa nhưng còn mờ."""
-    if not lines:
-        return
-    anchor = max(active, 0)
-    cy = HEIGHT / 2
-
-    def height(i):
-        scale = ACTIVE_SCALE if i == active else INACTIVE_SCALE
-        return lines[i].surf.get_height() * scale
-
-    ys = {anchor: cy}
-    y = cy
-    for i in range(anchor + 1, len(lines)):
-        y += height(i - 1) / 2 + LINE_GAP + height(i) / 2
-        ys[i] = y
-    y = cy
-    for i in range(anchor - 1, -1, -1):
-        y -= height(i + 1) / 2 + LINE_GAP + height(i) / 2
-        ys[i] = y
-
-    for i, ln in enumerate(lines):
-        dist = abs(i - active) if active >= 0 else i + 1
-        if dist == 0:
-            scale, alpha = ACTIVE_SCALE, 255
-        elif dist > VISIBLE_RANGE:
-            scale, alpha = INACTIVE_SCALE, 0
-        else:
-            scale = INACTIVE_SCALE
-            alpha = max(0, INACTIVE_ALPHA - ALPHA_STEP * (dist - 1))
-        ln.set_target(ys[i], scale, alpha, instant)
-
-
-# ============================ NỀN ============================
-def cover_resize(frame, size):
-    """Phóng frame BGR cho phủ kín `size` (giữ tỉ lệ, cắt phần thừa ở giữa)."""
-    tw, th = size
-    h, w = frame.shape[:2]
-    s = max(tw / w, th / h)
-    nw, nh = max(tw, round(w * s)), max(th, round(h * s))
-    frame = cv2.resize(frame, (nw, nh), interpolation=cv2.INTER_AREA)
-    x0, y0 = (nw - tw) // 2, (nh - th) // 2
-    return frame[y0:y0 + th, x0:x0 + tw]
-
-
-class VideoBackground:
-    def __init__(self, path, size):
-        self.size = size
-        self.cap = None
-        self.surf = None
-        self.acc = 0.0
-        self.frame_time = 1 / 30
-        if cv2 is None:
-            print("[!] Chưa cài opencv-python, dùng nền màu đặc.")
-        elif not os.path.exists(path):
-            print(f"[!] Không thấy video nền '{path}', dùng nền màu đặc.")
-        else:
-            cap = cv2.VideoCapture(path)
-            if cap.isOpened():
-                self.cap = cap
-                self.frame_time = 1 / (cap.get(cv2.CAP_PROP_FPS) or 30)
-            else:
-                print(f"[!] Không mở được video '{path}'.")
-
-    @property
-    def available(self):
-        return self.cap is not None
-
-    def update(self, dt):
-        if not self.cap:
-            return
-        self.acc += dt
-        if self.surf is not None and self.acc < self.frame_time:
-            return
-        self.acc = min(self.acc - self.frame_time, self.frame_time)
-        ok, frame = self.cap.read()
-        if not ok:  # hết video -> lặp lại
-            self.cap.set(cv2.CAP_PROP_POS_FRAMES, 0)
-            ok, frame = self.cap.read()
-            if not ok:
-                return
-        frame = cv2.cvtColor(cover_resize(frame, self.size), cv2.COLOR_BGR2RGB)
-        self.surf = pygame.image.frombuffer(frame.tobytes(), self.size, "RGB")
-
-    def release(self):
-        if self.cap:
-            self.cap.release()
-
-
-def make_vignette(size, strength):
-    w, h = size
-    ys, xs = np.ogrid[:h, :w]
-    d = np.sqrt(((xs - w / 2) / (w / 2)) ** 2 + ((ys - h / 2) / (h / 2)) ** 2) / math.sqrt(2)
-    alpha = (np.clip((d - 0.45) / 0.55, 0, 1) ** 2 * 255 * strength).astype(np.uint8)
-    surf = pygame.Surface(size, pygame.SRCALPHA)
-    arr = pygame.surfarray.pixels_alpha(surf)
-    arr[:] = alpha.T
-    del arr  # mở khóa surface
-    return surf
-
-
-# ============================ ĐỒNG HỒ PHÁT ============================
-class PlaybackClock:
-    """Lấy thời gian từ nhạc nếu có; nếu không có nhạc thì tự đếm."""
-
-    def __init__(self, audio_path):
-        self.has_audio = False
-        self.paused = False
-        self.base = 0.0
-        self.timer = 0.0
-        if not os.path.exists(audio_path):
-            print(f"[!] Không thấy nhạc '{audio_path}', chạy không tiếng.")
-            return
-        try:
-            pygame.mixer.init()
-            pygame.mixer.music.load(audio_path)
-            pygame.mixer.music.play()
-            self.has_audio = True
-        except pygame.error as e:
-            print(f"[!] Không phát được nhạc: {e}")
-
-    def tick(self, dt):
-        if not self.has_audio and not self.paused:
-            self.timer += dt
-
-    def now(self):
-        if self.has_audio:
-            return self.base + max(pygame.mixer.music.get_pos(), 0) / 1000
-        return self.timer
-
-    def toggle_pause(self):
-        self.paused = not self.paused
-        if self.has_audio:
-            if self.paused:
-                pygame.mixer.music.pause()
-            else:
-                pygame.mixer.music.unpause()
-
-    def seek(self, delta):
-        t = max(0.0, self.now() + delta)
-        if self.has_audio:
-            pygame.mixer.music.play(start=t)
-            self.base = t
-            if self.paused:
-                pygame.mixer.music.pause()
-        else:
-            self.timer = t
-
-
-# ============================ CHƯƠNG TRÌNH CHÍNH ============================
-def main():
-    pygame.init()
-    screen = pygame.display.set_mode((WIDTH, HEIGHT))
-    pygame.display.set_caption("Apple Lyrics")
-    frame_clock = pygame.time.Clock()
-
-    font = load_font(FONT_SIZE)
-    hint_font = load_font(HINT_FONT_SIZE)
-    lines = build_lines(load_lyrics(), font)
-    starts = [ln.start for ln in lines]
-
-    background = VideoBackground(VIDEO_PATH, (WIDTH, HEIGHT))
-    dim = pygame.Surface((WIDTH, HEIGHT))
-    dim.set_alpha(DIM_ALPHA)
-    vignette = make_vignette((WIDTH, HEIGHT), VIGNETTE_STRENGTH)
-    paused_label = hint_font.render("Tạm dừng", True, (200, 210, 230))
-
-    playback = PlaybackClock(AUDIO_PATH)
-    last_active = -2
-    running = True
-    try:
-        while running:
-            dt = frame_clock.tick(FPS) / 1000
-
-            for event in pygame.event.get():
-                if event.type == pygame.QUIT:
-                    running = False
-                elif event.type == pygame.KEYDOWN:
-                    if event.key == pygame.K_ESCAPE:
-                        running = False
-                    elif event.key == pygame.K_SPACE:
-                        playback.toggle_pause()
-                    elif event.key == pygame.K_LEFT:
-                        playback.seek(-5)
-                    elif event.key == pygame.K_RIGHT:
-                        playback.seek(5)
-
-            playback.tick(dt)
-            elapsed = playback.now()
-
-            # Dòng đang hát: dòng cuối cùng có start <= elapsed (tìm nhị phân)
-            active = bisect.bisect_right(starts, elapsed) - 1
-            if active != last_active:
-                assign_targets(lines, active, instant=(last_active == -2))
-                last_active = active
-
-            if not playback.paused:
-                background.update(dt)
-            for ln in lines:
-                ln.update(dt)
-
-            # --- vẽ ---
-            if background.surf is not None:
-                screen.blit(background.surf, (0, 0))
-                screen.blit(dim, (0, 0))
-            else:
-                screen.fill(BG_COLOR)
-            screen.blit(vignette, (0, 0))
-
-            for ln in lines:
-                ln.draw(screen)
-            if playback.paused:
-                screen.blit(paused_label, (24, HEIGHT - 40))
-
-            pygame.display.flip()
-    finally:
-        background.release()
-        pygame.quit()
-
-
-if __name__ == "__main__":
-    main()
-    sys.exit(0)
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Lyrics Video</title>
+  <style>
+    * {
+      margin: 0;
+      padding: 0;
+      box-sizing: border-box;
+    }
+
+    body, html {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background-color: #000;
+      font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+    }
+
+    /* Video nền full màn hình */
+    #bg-video {
+      position: fixed;
+      top: 0;
+      left: 0;
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      z-index: 1;
+      filter: brightness(0.85); /* Làm tối nhẹ video để chữ nổi bật hơn */
+    }
+
+    /* Màn hình chờ bấm nút Bắt đầu (để trình duyệt cho phép phát nhạc) */
+    #start-screen {
+      position: fixed;
+      top: 0;
+      left: 0;
+      width: 100%;
+      height: 100%;
+      background: rgba(0, 0, 0, 0.75);
+      z-index: 10;
+      display: flex;
+      justify-content: center;
+      align-items: center;
+      backdrop-filter: blur(5px);
+      transition: opacity 0.6s ease;
+    }
+
+    #start-btn {
+      padding: 15px 40px;
+      font-size: 20px;
+      color: #fff;
+      background: rgba(255, 255, 255, 0.15);
+      border: 1px solid rgba(255, 255, 255, 0.5);
+      border-radius: 30px;
+      cursor: pointer;
+      letter-spacing: 1px;
+      transition: all 0.3s ease;
+    }
+
+    #start-btn:hover {
+      background: rgba(255, 255, 255, 0.35);
+      transform: scale(1.05);
+    }
+
+    /* Khung chứa lời bài hát nằm bên phải màn hình như trong clip */
+    .lyrics-container {
+      position: fixed;
+      right: 8%;
+      top: 50%;
+      transform: translateY(-50%);
+      width: 45%;
+      height: 260px; /* Giới hạn chiều cao để chỉ hiện 3-4 dòng */
+      overflow: hidden;
+      z-index: 2;
+      /* Hiệu ứng làm mờ 2 đầu trên dưới cực mượt */
+      -webkit-mask-image: linear-gradient(to bottom, transparent 0%, black 25%, black 75%, transparent 100%);
+      mask-image: linear-gradient(to bottom, transparent 0%, black 25%, black 75%, transparent 100%);
+    }
+
+    #lyrics-wrapper {
+      position: relative;
+      top: 100px; /* Đẩy dòng đầu tiên vào giữa khung */
+      transition: transform 0.5s cubic-bezier(0.25, 1, 0.5, 1);
+    }
+
+    .lyric-line {
+      font-size: 20px;
+      color: rgba(255, 255, 255, 0.45);
+      margin-bottom: 24px;
+      line-height: 1.4;
+      transition: all 0.4s ease;
+      text-shadow: 0 2px 10px rgba(0, 0, 0, 0.8);
+    }
+
+    /* Dòng đang hát sẽ to lên và sáng trắng */
+    .lyric-line.active {
+      font-size: 26px;
+      font-weight: 600;
+      color: #ffffff;
+      transform: scale(1.02);
+      transform-origin: left center;
+    }
+
+    /* Tối ưu hiển thị trên điện thoại */
+    @media (max-width: 768px) {
+      .lyrics-container {
+        right: 5%;
+        left: 5%;
+        width: 90%;
+        text-align: center;
+      }
+      .lyric-line.active {
+        transform-origin: center center;
+        font-size: 22px;
+      }
+    }
+  </style>
+</head>
+<body>
+
+  <!-- Màn hình chờ -->
+  <div id="start-screen">
+    <button id="start-btn">▶ Bấm để phát</button>
+  </div>
+
+  <!-- Video nền (Đổi tên file cho khớp với file của bạn) -->
+  <video id="bg-video" src="nen.mp4" loop muted playsinline></video>
+
+  <!-- File nhạc (Đổi tên file cho khớp với file của bạn) -->
+  <audio id="bg-audio" src="nhac.mp3"></audio>
+
+  <!-- Khu vực hiển thị chữ -->
+  <div class="lyrics-container">
+    <div id="lyrics-wrapper"></div>
+  </div>
+
+  <script>
+    // ==========================================
+    // CHỈNH SỬA LỜI BÀI HÁT VÀ GIÂY TẠI ĐÂY
+    // time: thời gian câu hát bắt đầu (tính bằng giây)
+    // ==========================================
+    const lyricsData = [
+      { time: 0.5, text: "Anh ngẩn ngơ đứng đây và chờ" },
+      { time: 3.5, text: "Hình bóng của em đến khi đông sang" },
+      { time: 6.5, text: "Giá lạnh buốt thấu hết tâm can" },
+      { time: 9.8, text: "Ngờ đâu giờ em có ai bầu bạn" },
+      { time: 13.0, text: "Những lời hứa đã trao qua tai" },
+      { time: 16.0, text: "Giờ như làn mây thoáng qua đầu hay" },
+      { time: 19.2, text: "Thiên thần xưa chết ngay hôm nay" },
+      { time: 22.0, text: "Hào quang nhạt đi xé tan vòng tay" },
+      { time: 25.5, text: "..." }
+    ];
+
+    const startScreen = document.getElementById('start-screen');
+    const startBtn = document.getElementById('start-btn');
+    const video = document.getElementById('bg-video');
+    const audio = document.getElementById('bg-audio');
+    const wrapper = document.getElementById('lyrics-wrapper');
+
+    // Tạo các dòng lời bài hát đưa vào HTML
+    lyricsData.forEach((item, index) => {
+      const p = document.createElement('p');
+      p.className = 'lyric-line';
+      p.id = `line-${index}`;
+      p.innerText = item.text;
+      wrapper.appendChild(p);
+    });
+
+    // Sự kiện khi bấm nút "Bấm để phát"
+    startBtn.addEventListener('click', () => {
+      startScreen.style.opacity = '0';
+      setTimeout(() => {
+        startScreen.style.display = 'none';
+      }, 600);
+      
+      video.play();
+      audio.play();
+    });
+
+    // Đồng bộ chữ trượt lên theo thời gian nhạc
+    let currentActiveIndex = -1;
+
+    audio.addEventListener('timeupdate', () => {
+      const currentTime = audio.currentTime;
+
+      // Tìm câu hát tương ứng với giây hiện tại
+      let activeIndex = -1;
+      for (let i = 0; i < lyricsData.length; i++) {
+        if (currentTime >= lyricsData[i].time) {
+          activeIndex = i;
+        } else {
+          break;
+        }
+      }
+
+      // Nếu chuyển sang câu mới thì cập nhật hiệu ứng và trượt khung chữ lên
+      if (activeIndex !== -1 && activeIndex !== currentActiveIndex) {
+        // Xóa class active ở câu cũ
+        if (currentActiveIndex !== -1) {
+          document.getElementById(`line-${currentActiveIndex}`).classList.remove('active');
+        }
+
+        // Thêm class active vào câu mới
+        const activeEl = document.getElementById(`line-${activeIndex}`);
+        activeEl.classList.add('active');
+
+        // Tính toán khoảng cách trượt lên để câu đang hát luôn nằm giữa
+        const offset = activeEl.offsetTop;
+        wrapper.style.transform = `translateY(-${offset}px)`;
+
+        currentActiveIndex = activeIndex;
+      }
+    });
+  </script>
+</body>
+</html>
