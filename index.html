@@ -7,14 +7,28 @@
   <style>
     * { margin: 0; padding: 0; box-sizing: border-box; }
     body, html { width: 100%; height: 100%; overflow: hidden; background-color: #000; font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; }
-    #bg-video { position: fixed; top: 0; left: 0; width: 100%; height: 100%; object-fit: cover; z-index: 1; filter: brightness(0.85); }
+    
+    /* Ảnh nền GIF toàn màn hình */
+    #bg-gif {
+      position: fixed;
+      top: 0;
+      left: 0;
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      z-index: 1;
+      filter: brightness(0.8);
+    }
+
     #start-screen { position: fixed; top: 0; left: 0; width: 100%; height: 100%; background: rgba(0, 0, 0, 0.75); z-index: 10; display: flex; justify-content: center; align-items: center; backdrop-filter: blur(5px); transition: opacity 0.6s ease; }
     #start-btn { padding: 15px 40px; font-size: 20px; color: #fff; background: rgba(255, 255, 255, 0.15); border: 1px solid rgba(255, 255, 255, 0.5); border-radius: 30px; cursor: pointer; letter-spacing: 1px; transition: all 0.3s ease; }
     #start-btn:hover { background: rgba(255, 255, 255, 0.35); transform: scale(1.05); }
+    
     .lyrics-container { position: fixed; right: 8%; top: 50%; transform: translateY(-50%); width: 45%; height: 260px; overflow: hidden; z-index: 2; -webkit-mask-image: linear-gradient(to bottom, transparent 0%, black 25%, black 75%, transparent 100%); mask-image: linear-gradient(to bottom, transparent 0%, black 25%, black 75%, transparent 100%); }
     #lyrics-wrapper { position: relative; top: 100px; transition: transform 0.5s cubic-bezier(0.25, 1, 0.5, 1); }
     .lyric-line { font-size: 20px; color: rgba(255, 255, 255, 0.45); margin-bottom: 24px; line-height: 1.4; transition: all 0.4s ease; text-shadow: 0 2px 10px rgba(0, 0, 0, 0.8); }
     .lyric-line.active { font-size: 26px; font-weight: 600; color: #ffffff; transform: scale(1.02); transform-origin: left center; }
+    
     @media (max-width: 768px) {
       .lyrics-container { right: 5%; left: 5%; width: 90%; text-align: center; }
       .lyric-line.active { transform-origin: center center; font-size: 22px; }
@@ -27,8 +41,11 @@
     <button id="start-btn">▶ Bấm để phát</button>
   </div>
 
-  <!-- Sửa chữ nen.mp4 thành tên chính xác file video của bạn trên GitHub -->
-  <video id="bg-video" src="nen.mp4" loop playsinline></video>
+  <!-- Đã điền sẵn tên file GIF của bạn -->
+  <img id="bg-gif" src="a77978314647b80683f83df3e01325f9.gif" alt="Background">
+
+  <!-- Thay chữ TEN_FILE_NHAC_CUA_BAN.mp3 bằng tên đầy đủ của file 484afac... -->
+  <audio id="bg-audio" src="TEN_FILE_NHAC_CUA_BAN.mp3" loop></audio>
 
   <div class="lyrics-container">
     <div id="lyrics-wrapper"></div>
@@ -49,7 +66,7 @@
 
     const startScreen = document.getElementById('start-screen');
     const startBtn = document.getElementById('start-btn');
-    const video = document.getElementById('bg-video');
+    const audio = document.getElementById('bg-audio');
     const wrapper = document.getElementById('lyrics-wrapper');
 
     lyricsData.forEach((item, index) => {
@@ -63,13 +80,13 @@
     startBtn.addEventListener('click', () => {
       startScreen.style.opacity = '0';
       setTimeout(() => { startScreen.style.display = 'none'; }, 600);
-      video.play();
+      audio.play();
     });
 
     let currentActiveIndex = -1;
 
-    video.addEventListener('timeupdate', () => {
-      const currentTime = video.currentTime;
+    audio.addEventListener('timeupdate', () => {
+      const currentTime = audio.currentTime;
       let activeIndex = -1;
       for (let i = 0; i < lyricsData.length; i++) {
         if (currentTime >= lyricsData[i].time) {
