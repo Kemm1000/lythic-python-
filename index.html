@@ -1,128 +1,402 @@
-"""Lyric kiểu Apple Music trên ảnh nền.
-
-Cài:   pip install pygame
-Chạy:  python apple_lyrics.py
-Cùng thư mục: nhac.mp3, loi.lrc, nen.jpg (không có ảnh thì nền xanh đêm).
-Phím:  Space = tạm dừng, F = toàn màn hình, Esc = thoát.
 """
+Apple-Music-style lyric player (pygame-ce).
+
+Cài thư viện:   pip install pygame-ce numpy opencv-python
+Chạy:           python apple_lyrics.py
+
+Phím:  SPACE = tạm dừng / tiếp tục    <- / -> = lùi / tới 5 giây    ESC = thoát
+
+Cần (đều tùy chọn, thiếu cái nào chương trình vẫn chạy):
+  AUDIO_PATH  file nhạc (mp3/ogg/wav)
+  VIDEO_PATH  video nền (lặp lại khi hết)
+  LRC_PATH    file lời dạng .lrc, ví dụ dòng:  [00:12.50]Lời bài hát ở đây
+Nếu không có LRC_PATH thì dùng DEMO_LYRICS bên dưới; hãy thay bằng lời của bạn.
+"""
+import bisect
+import math
+import os
 import re
 import sys
-from pathlib import Path
 
+import numpy as np
 import pygame
 
-FOLDER = Path(__file__).parent
-MUSIC = FOLDER / "nhac.mp3"
-LRC = FOLDER / "loi.lrc"
-IMAGE = FOLDER / "nen.jpg"
-FADE = 0.5  # giây chuyển câu
+try:
+    import cv2
+except ImportError:  # không có OpenCV -> dùng nền màu đặc
+    cv2 = None
+
+# ============================ CẤU HÌNH ============================
+WIDTH, HEIGHT = 1280, 720
+FPS = 60
+
+AUDIO_PATH = "song.mp3"
+VIDEO_PATH = "background.mp4"
+LRC_PATH = "lyrics.lrc"
+
+FONT_PATHS = [
+    "C:/Windows/Fonts/pala.ttf",                      # Palatino Linotype
+    "/usr/share/fonts/truetype/dejavu/DejaVuSerif.ttf",
+    "/System/Library/Fonts/Supplemental/Georgia.ttf",
+]
+FONT_SIZE = 46
+HINT_FONT_SIZE = 20
+
+BG_COLOR = (6, 10, 18)
+TEXT_COLOR = (235, 240, 250)
+DIM_ALPHA = 110            # độ tối phủ lên video nền (0-255)
+VIGNETTE_STRENGTH = 0.7
+
+ACTIVE_SCALE = 1.0
+INACTIVE_SCALE = 0.72
+INACTIVE_ALPHA = 110       # độ sáng dòng liền kề dòng đang hát
+ALPHA_STEP = 30            # mỗi dòng xa hơn thì mờ thêm bấy nhiêu
+VISIBLE_RANGE = 3          # hiện tối đa bấy nhiêu dòng mỗi phía
+LINE_GAP = 26              # khoảng cách giữa các dòng (px)
+MAX_TEXT_WIDTH = int(WIDTH * 0.75)
+SMOOTHING = 9.0            # càng lớn animation càng nhanh
+LAST_LINE_DURATION = 5.0   # giây
+
+# Lời mẫu (thời điểm giây, nội dung). Thay bằng lời bài hát của bạn.
+DEMO_LYRICS = [
+    (2.0, "Dòng lời số một"),
+    (5.0, "Dòng lời số hai, thay bằng lời bài hát của bạn"),
+    (8.0, "Hoặc đặt file lyrics.lrc cạnh chương trình"),
+    (11.0, "Dòng đang hát sẽ sáng và to hơn"),
+    (14.0, "Các dòng xung quanh mờ dần"),
+    (17.0, "Kết thúc"),
+]
+
+# ============================ LỜI BÀI HÁT ============================
+_LRC_STAMP = re.compile(r"\[(\d+):(\d+(?:\.\d+)?)\]")
 
 
-def read_lrc(path):
-    lines = []
-    for row in path.read_text(encoding="utf-8-sig").splitlines():
-        m = re.match(r"\[(\d+):(\d+(?:\.\d+)?)\](.*)", row.strip())
-        if m:
-            lines.append((int(m[1]) * 60 + float(m[2]), m[3].strip()))
-    return sorted(lines)
+def parse_lrc(text):
+    """Đọc nội dung .lrc -> danh sách (giây, lời) đã sắp xếp theo thời gian."""
+    out = []
+    for raw in text.splitlines():
+        stamps = _LRC_STAMP.findall(raw)
+        lyric = _LRC_STAMP.sub("", raw).strip()
+        if not stamps or not lyric:
+            continue
+        for minutes, seconds in stamps:
+            out.append((int(minutes) * 60 + float(seconds), lyric))
+    out.sort(key=lambda item: item[0])
+    return out
 
 
-def make_background(size):
-    w, h = size
-    if not IMAGE.exists():
-        surf = pygame.Surface(size)
-        surf.fill((14, 28, 46))
-        return surf
-    img = pygame.image.load(str(IMAGE)).convert()
-    scale = max(w / img.get_width(), h / img.get_height())
-    img = pygame.transform.smoothscale(
-        img, (round(img.get_width() * scale), round(img.get_height() * scale)))
-    surf = pygame.Surface(size)
-    surf.blit(img, img.get_rect(center=(w // 2, h // 2)))
-    shade = pygame.Surface(size)
-    shade.set_alpha(50)  # làm tối nhẹ cho dễ đọc
-    surf.blit(shade, (0, 0))
+def load_lyrics():
+    if os.path.exists(LRC_PATH):
+        with open(LRC_PATH, encoding="utf-8-sig") as f:
+            parsed = parse_lrc(f.read())
+        if parsed:
+            return parsed
+        print(f"[!] {LRC_PATH} không có dòng hợp lệ, dùng lời mẫu.")
+    return DEMO_LYRICS
+
+
+# ============================ VẼ CHỮ ============================
+def load_font(size):
+    for path in FONT_PATHS:
+        if os.path.exists(path):
+            print(f"Đang dùng font: {path}")
+            return pygame.font.Font(path, size)
+    print("Không thấy font trong FONT_PATHS, dùng font hệ thống.")
+    return pygame.font.SysFont("georgia,timesnewroman,dejavuserif", size)
+
+
+def render_wrapped(text, font, color, max_width):
+    """Render một dòng lời, tự xuống dòng nếu quá rộng, căn giữa."""
+    rows, current = [], ""
+    for word in text.split():
+        trial = f"{current} {word}".strip()
+        if not current or font.size(trial)[0] <= max_width:
+            current = trial
+        else:
+            rows.append(current)
+            current = word
+    rows.append(current)
+
+    rendered = [font.render(row, True, color) for row in rows]
+    width = max(r.get_width() for r in rendered)
+    height = sum(r.get_height() for r in rendered)
+    surf = pygame.Surface((width, height), pygame.SRCALPHA)
+    y = 0
+    for r in rendered:
+        surf.blit(r, ((width - r.get_width()) // 2, y))
+        y += r.get_height()
     return surf
 
 
-def draw_text(screen, text, size, alpha, y):
-    """Vẽ chữ ở nửa phải màn hình, tự thu nhỏ nếu câu quá dài."""
-    if not text or alpha <= 0:
-        return
-    w = screen.get_width()
-    font = pygame.font.SysFont("palatinolinotype,timesnewroman,dejavuserif", size)
-    img = font.render(text, True, (245, 245, 245))
-    max_w = int(w * 0.52)
-    if img.get_width() > max_w:
-        ratio = max_w / img.get_width()
-        img = pygame.transform.smoothscale(
-            img, (max_w, round(img.get_height() * ratio)))
-    img.set_alpha(int(alpha))
-    screen.blit(img, img.get_rect(center=(int(w * 0.71), int(y))))
+class Lyric:
+    """Một dòng lời, tự làm mượt vị trí / kích thước / độ mờ về giá trị đích."""
 
+    def __init__(self, start, end, text, font):
+        self.start = start
+        self.end = end
+        self.text = text
+        self.surf = render_wrapped(text, font, TEXT_COLOR, MAX_TEXT_WIDTH)
+        self.y = self.ty = HEIGHT / 2
+        self.scale = self.tscale = INACTIVE_SCALE
+        self.alpha = self.talpha = 0.0
 
-def main():
-    for f in (MUSIC, LRC):
-        if not f.exists():
-            sys.exit(f"Thiếu file: {f.name}")
-    lines = read_lrc(LRC)
-    if not lines:
-        sys.exit("loi.lrc chưa có dòng nào đúng dạng [phút:giây]câu")
+    def set_target(self, y, scale, alpha, instant=False):
+        self.ty, self.tscale, self.talpha = y, scale, alpha
+        if instant:
+            self.y, self.scale, self.alpha = y, scale, alpha
 
-    pygame.init()
-    screen = pygame.display.set_mode((1280, 720), pygame.RESIZABLE)
-    pygame.display.set_caption("Lyrics")
-    background = make_background(screen.get_size())
-    clock = pygame.time.Clock()
-    pygame.mixer.music.load(str(MUSIC))
-    pygame.mixer.music.play()
-    paused = False
-    running = True
+    def update(self, dt):
+        k = 1.0 - math.exp(-SMOOTHING * dt)
+        self.y += (self.ty - self.y) * k
+        self.scale += (self.tscale - self.scale) * k
+        self.alpha += (self.talpha - self.alpha) * k
 
-    while running:
-        for e in pygame.event.get():
-            if e.type == pygame.QUIT or (e.type == pygame.KEYDOWN and e.key == pygame.K_ESCAPE):
-                running = False
-            elif e.type == pygame.KEYDOWN and e.key == pygame.K_SPACE:
-                paused = not paused
-                (pygame.mixer.music.pause if paused else pygame.mixer.music.unpause)()
-            elif e.type == pygame.KEYDOWN and e.key == pygame.K_f:
-                pygame.display.toggle_fullscreen()
-
-        screen = pygame.display.get_surface()
-        if background.get_size() != screen.get_size():
-            background = make_background(screen.get_size())
-        screen.blit(background, (0, 0))
-
-        t = pygame.mixer.music.get_pos() / 1000
-        i = -1
-        while i + 1 < len(lines) and lines[i + 1][0] <= t:
-            i += 1
-
-        if i >= 0:
-            p = min((t - lines[i][0]) / FADE, 1)
-            p = p * p * (3 - 2 * p)  # chuyển động mượt
+    def draw(self, screen):
+        if self.alpha < 2:
+            return
+        w, h = self.surf.get_size()
+        if abs(self.scale - 1.0) > 0.005:
+            surf = pygame.transform.smoothscale(
+                self.surf, (max(1, int(w * self.scale)), max(1, int(h * self.scale)))
+            )
         else:
-            p = 1
+            surf = self.surf
+        rect = surf.get_rect(center=(WIDTH // 2, int(self.y)))
+        if rect.bottom < 0 or rect.top > HEIGHT:
+            return
+        surf.set_alpha(int(self.alpha))
+        screen.blit(surf, rect)
 
-        h = screen.get_height()
-        big, small, gap = h // 17, h // 25, h * 0.11
-        y = h * 0.52
-        if i > 0:  # câu cũ trôi lên và mờ dần
-            draw_text(screen, lines[i - 1][1], big, 255 * (1 - p), y - gap * p)
-        if i >= 0:  # câu đang hát
-            draw_text(screen, lines[i][1], big, 130 + 125 * p, y + gap * (1 - p))
-        if i + 1 < len(lines):  # câu kế tiếp
-            draw_text(screen, lines[i + 1][1], small, 130 * p, y + gap)
 
-        pygame.display.flip()
-        clock.tick(60)
-        if not paused and not pygame.mixer.music.get_busy():
-            running = False
+def build_lines(lyrics, font):
+    lines = []
+    for i, (start, text) in enumerate(lyrics):
+        end = lyrics[i + 1][0] if i + 1 < len(lyrics) else start + LAST_LINE_DURATION
+        lines.append(Lyric(start, end, text, font))
+    return lines
 
-    pygame.quit()
+
+def assign_targets(lines, active, instant=False):
+    """Đặt vị trí / kích thước / độ mờ đích cho mọi dòng, dòng `active` nằm giữa màn hình.
+    active = -1 nghĩa là chưa tới dòng nào: dòng đầu nằm giữa nhưng còn mờ."""
+    if not lines:
+        return
+    anchor = max(active, 0)
+    cy = HEIGHT / 2
+
+    def height(i):
+        scale = ACTIVE_SCALE if i == active else INACTIVE_SCALE
+        return lines[i].surf.get_height() * scale
+
+    ys = {anchor: cy}
+    y = cy
+    for i in range(anchor + 1, len(lines)):
+        y += height(i - 1) / 2 + LINE_GAP + height(i) / 2
+        ys[i] = y
+    y = cy
+    for i in range(anchor - 1, -1, -1):
+        y -= height(i + 1) / 2 + LINE_GAP + height(i) / 2
+        ys[i] = y
+
+    for i, ln in enumerate(lines):
+        dist = abs(i - active) if active >= 0 else i + 1
+        if dist == 0:
+            scale, alpha = ACTIVE_SCALE, 255
+        elif dist > VISIBLE_RANGE:
+            scale, alpha = INACTIVE_SCALE, 0
+        else:
+            scale = INACTIVE_SCALE
+            alpha = max(0, INACTIVE_ALPHA - ALPHA_STEP * (dist - 1))
+        ln.set_target(ys[i], scale, alpha, instant)
+
+
+# ============================ NỀN ============================
+def cover_resize(frame, size):
+    """Phóng frame BGR cho phủ kín `size` (giữ tỉ lệ, cắt phần thừa ở giữa)."""
+    tw, th = size
+    h, w = frame.shape[:2]
+    s = max(tw / w, th / h)
+    nw, nh = max(tw, round(w * s)), max(th, round(h * s))
+    frame = cv2.resize(frame, (nw, nh), interpolation=cv2.INTER_AREA)
+    x0, y0 = (nw - tw) // 2, (nh - th) // 2
+    return frame[y0:y0 + th, x0:x0 + tw]
+
+
+class VideoBackground:
+    def __init__(self, path, size):
+        self.size = size
+        self.cap = None
+        self.surf = None
+        self.acc = 0.0
+        self.frame_time = 1 / 30
+        if cv2 is None:
+            print("[!] Chưa cài opencv-python, dùng nền màu đặc.")
+        elif not os.path.exists(path):
+            print(f"[!] Không thấy video nền '{path}', dùng nền màu đặc.")
+        else:
+            cap = cv2.VideoCapture(path)
+            if cap.isOpened():
+                self.cap = cap
+                self.frame_time = 1 / (cap.get(cv2.CAP_PROP_FPS) or 30)
+            else:
+                print(f"[!] Không mở được video '{path}'.")
+
+    @property
+    def available(self):
+        return self.cap is not None
+
+    def update(self, dt):
+        if not self.cap:
+            return
+        self.acc += dt
+        if self.surf is not None and self.acc < self.frame_time:
+            return
+        self.acc = min(self.acc - self.frame_time, self.frame_time)
+        ok, frame = self.cap.read()
+        if not ok:  # hết video -> lặp lại
+            self.cap.set(cv2.CAP_PROP_POS_FRAMES, 0)
+            ok, frame = self.cap.read()
+            if not ok:
+                return
+        frame = cv2.cvtColor(cover_resize(frame, self.size), cv2.COLOR_BGR2RGB)
+        self.surf = pygame.image.frombuffer(frame.tobytes(), self.size, "RGB")
+
+    def release(self):
+        if self.cap:
+            self.cap.release()
+
+
+def make_vignette(size, strength):
+    w, h = size
+    ys, xs = np.ogrid[:h, :w]
+    d = np.sqrt(((xs - w / 2) / (w / 2)) ** 2 + ((ys - h / 2) / (h / 2)) ** 2) / math.sqrt(2)
+    alpha = (np.clip((d - 0.45) / 0.55, 0, 1) ** 2 * 255 * strength).astype(np.uint8)
+    surf = pygame.Surface(size, pygame.SRCALPHA)
+    arr = pygame.surfarray.pixels_alpha(surf)
+    arr[:] = alpha.T
+    del arr  # mở khóa surface
+    return surf
+
+
+# ============================ ĐỒNG HỒ PHÁT ============================
+class PlaybackClock:
+    """Lấy thời gian từ nhạc nếu có; nếu không có nhạc thì tự đếm."""
+
+    def __init__(self, audio_path):
+        self.has_audio = False
+        self.paused = False
+        self.base = 0.0
+        self.timer = 0.0
+        if not os.path.exists(audio_path):
+            print(f"[!] Không thấy nhạc '{audio_path}', chạy không tiếng.")
+            return
+        try:
+            pygame.mixer.init()
+            pygame.mixer.music.load(audio_path)
+            pygame.mixer.music.play()
+            self.has_audio = True
+        except pygame.error as e:
+            print(f"[!] Không phát được nhạc: {e}")
+
+    def tick(self, dt):
+        if not self.has_audio and not self.paused:
+            self.timer += dt
+
+    def now(self):
+        if self.has_audio:
+            return self.base + max(pygame.mixer.music.get_pos(), 0) / 1000
+        return self.timer
+
+    def toggle_pause(self):
+        self.paused = not self.paused
+        if self.has_audio:
+            if self.paused:
+                pygame.mixer.music.pause()
+            else:
+                pygame.mixer.music.unpause()
+
+    def seek(self, delta):
+        t = max(0.0, self.now() + delta)
+        if self.has_audio:
+            pygame.mixer.music.play(start=t)
+            self.base = t
+            if self.paused:
+                pygame.mixer.music.pause()
+        else:
+            self.timer = t
+
+
+# ============================ CHƯƠNG TRÌNH CHÍNH ============================
+def main():
+    pygame.init()
+    screen = pygame.display.set_mode((WIDTH, HEIGHT))
+    pygame.display.set_caption("Apple Lyrics")
+    frame_clock = pygame.time.Clock()
+
+    font = load_font(FONT_SIZE)
+    hint_font = load_font(HINT_FONT_SIZE)
+    lines = build_lines(load_lyrics(), font)
+    starts = [ln.start for ln in lines]
+
+    background = VideoBackground(VIDEO_PATH, (WIDTH, HEIGHT))
+    dim = pygame.Surface((WIDTH, HEIGHT))
+    dim.set_alpha(DIM_ALPHA)
+    vignette = make_vignette((WIDTH, HEIGHT), VIGNETTE_STRENGTH)
+    paused_label = hint_font.render("Tạm dừng", True, (200, 210, 230))
+
+    playback = PlaybackClock(AUDIO_PATH)
+    last_active = -2
+    running = True
+    try:
+        while running:
+            dt = frame_clock.tick(FPS) / 1000
+
+            for event in pygame.event.get():
+                if event.type == pygame.QUIT:
+                    running = False
+                elif event.type == pygame.KEYDOWN:
+                    if event.key == pygame.K_ESCAPE:
+                        running = False
+                    elif event.key == pygame.K_SPACE:
+                        playback.toggle_pause()
+                    elif event.key == pygame.K_LEFT:
+                        playback.seek(-5)
+                    elif event.key == pygame.K_RIGHT:
+                        playback.seek(5)
+
+            playback.tick(dt)
+            elapsed = playback.now()
+
+            # Dòng đang hát: dòng cuối cùng có start <= elapsed (tìm nhị phân)
+            active = bisect.bisect_right(starts, elapsed) - 1
+            if active != last_active:
+                assign_targets(lines, active, instant=(last_active == -2))
+                last_active = active
+
+            if not playback.paused:
+                background.update(dt)
+            for ln in lines:
+                ln.update(dt)
+
+            # --- vẽ ---
+            if background.surf is not None:
+                screen.blit(background.surf, (0, 0))
+                screen.blit(dim, (0, 0))
+            else:
+                screen.fill(BG_COLOR)
+            screen.blit(vignette, (0, 0))
+
+            for ln in lines:
+                ln.draw(screen)
+            if playback.paused:
+                screen.blit(paused_label, (24, HEIGHT - 40))
+
+            pygame.display.flip()
+    finally:
+        background.release()
+        pygame.quit()
 
 
 if __name__ == "__main__":
     main()
-    
+    sys.exit(0)
