@@ -5,142 +5,36 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Lyrics Video</title>
   <style>
-    * {
-      margin: 0;
-      padding: 0;
-      box-sizing: border-box;
-    }
-
-    body, html {
-      width: 100%;
-      height: 100%;
-      overflow: hidden;
-      background-color: #000;
-      font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
-    }
-
-    /* Video nền full màn hình */
-    #bg-video {
-      position: fixed;
-      top: 0;
-      left: 0;
-      width: 100%;
-      height: 100%;
-      object-fit: cover;
-      z-index: 1;
-      filter: brightness(0.85); /* Làm tối nhẹ video để chữ nổi bật hơn */
-    }
-
-    /* Màn hình chờ bấm nút Bắt đầu (để trình duyệt cho phép phát nhạc) */
-    #start-screen {
-      position: fixed;
-      top: 0;
-      left: 0;
-      width: 100%;
-      height: 100%;
-      background: rgba(0, 0, 0, 0.75);
-      z-index: 10;
-      display: flex;
-      justify-content: center;
-      align-items: center;
-      backdrop-filter: blur(5px);
-      transition: opacity 0.6s ease;
-    }
-
-    #start-btn {
-      padding: 15px 40px;
-      font-size: 20px;
-      color: #fff;
-      background: rgba(255, 255, 255, 0.15);
-      border: 1px solid rgba(255, 255, 255, 0.5);
-      border-radius: 30px;
-      cursor: pointer;
-      letter-spacing: 1px;
-      transition: all 0.3s ease;
-    }
-
-    #start-btn:hover {
-      background: rgba(255, 255, 255, 0.35);
-      transform: scale(1.05);
-    }
-
-    /* Khung chứa lời bài hát nằm bên phải màn hình như trong clip */
-    .lyrics-container {
-      position: fixed;
-      right: 8%;
-      top: 50%;
-      transform: translateY(-50%);
-      width: 45%;
-      height: 260px; /* Giới hạn chiều cao để chỉ hiện 3-4 dòng */
-      overflow: hidden;
-      z-index: 2;
-      /* Hiệu ứng làm mờ 2 đầu trên dưới cực mượt */
-      -webkit-mask-image: linear-gradient(to bottom, transparent 0%, black 25%, black 75%, transparent 100%);
-      mask-image: linear-gradient(to bottom, transparent 0%, black 25%, black 75%, transparent 100%);
-    }
-
-    #lyrics-wrapper {
-      position: relative;
-      top: 100px; /* Đẩy dòng đầu tiên vào giữa khung */
-      transition: transform 0.5s cubic-bezier(0.25, 1, 0.5, 1);
-    }
-
-    .lyric-line {
-      font-size: 20px;
-      color: rgba(255, 255, 255, 0.45);
-      margin-bottom: 24px;
-      line-height: 1.4;
-      transition: all 0.4s ease;
-      text-shadow: 0 2px 10px rgba(0, 0, 0, 0.8);
-    }
-
-    /* Dòng đang hát sẽ to lên và sáng trắng */
-    .lyric-line.active {
-      font-size: 26px;
-      font-weight: 600;
-      color: #ffffff;
-      transform: scale(1.02);
-      transform-origin: left center;
-    }
-
-    /* Tối ưu hiển thị trên điện thoại */
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    body, html { width: 100%; height: 100%; overflow: hidden; background-color: #000; font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; }
+    #bg-video { position: fixed; top: 0; left: 0; width: 100%; height: 100%; object-fit: cover; z-index: 1; filter: brightness(0.85); }
+    #start-screen { position: fixed; top: 0; left: 0; width: 100%; height: 100%; background: rgba(0, 0, 0, 0.75); z-index: 10; display: flex; justify-content: center; align-items: center; backdrop-filter: blur(5px); transition: opacity 0.6s ease; }
+    #start-btn { padding: 15px 40px; font-size: 20px; color: #fff; background: rgba(255, 255, 255, 0.15); border: 1px solid rgba(255, 255, 255, 0.5); border-radius: 30px; cursor: pointer; letter-spacing: 1px; transition: all 0.3s ease; }
+    #start-btn:hover { background: rgba(255, 255, 255, 0.35); transform: scale(1.05); }
+    .lyrics-container { position: fixed; right: 8%; top: 50%; transform: translateY(-50%); width: 45%; height: 260px; overflow: hidden; z-index: 2; -webkit-mask-image: linear-gradient(to bottom, transparent 0%, black 25%, black 75%, transparent 100%); mask-image: linear-gradient(to bottom, transparent 0%, black 25%, black 75%, transparent 100%); }
+    #lyrics-wrapper { position: relative; top: 100px; transition: transform 0.5s cubic-bezier(0.25, 1, 0.5, 1); }
+    .lyric-line { font-size: 20px; color: rgba(255, 255, 255, 0.45); margin-bottom: 24px; line-height: 1.4; transition: all 0.4s ease; text-shadow: 0 2px 10px rgba(0, 0, 0, 0.8); }
+    .lyric-line.active { font-size: 26px; font-weight: 600; color: #ffffff; transform: scale(1.02); transform-origin: left center; }
     @media (max-width: 768px) {
-      .lyrics-container {
-        right: 5%;
-        left: 5%;
-        width: 90%;
-        text-align: center;
-      }
-      .lyric-line.active {
-        transform-origin: center center;
-        font-size: 22px;
-      }
+      .lyrics-container { right: 5%; left: 5%; width: 90%; text-align: center; }
+      .lyric-line.active { transform-origin: center center; font-size: 22px; }
     }
   </style>
 </head>
 <body>
 
-  <!-- Màn hình chờ -->
   <div id="start-screen">
     <button id="start-btn">▶ Bấm để phát</button>
   </div>
 
-  <!-- Video nền (Đổi tên file cho khớp với file của bạn) -->
-  <video id="bg-video" src="nen.mp4" loop muted playsinline></video>
+  <!-- Sửa chữ nen.mp4 thành tên chính xác file video của bạn trên GitHub -->
+  <video id="bg-video" src="nen.mp4" loop playsinline></video>
 
-  <!-- File nhạc (Đổi tên file cho khớp với file của bạn) -->
-  <audio id="bg-audio" src="nhac.mp3"></audio>
-
-  <!-- Khu vực hiển thị chữ -->
   <div class="lyrics-container">
     <div id="lyrics-wrapper"></div>
   </div>
 
   <script>
-    // ==========================================
-    // CHỈNH SỬA LỜI BÀI HÁT VÀ GIÂY TẠI ĐÂY
-    // time: thời gian câu hát bắt đầu (tính bằng giây)
-    // ==========================================
     const lyricsData = [
       { time: 0.5, text: "Anh ngẩn ngơ đứng đây và chờ" },
       { time: 3.5, text: "Hình bóng của em đến khi đông sang" },
@@ -156,10 +50,8 @@
     const startScreen = document.getElementById('start-screen');
     const startBtn = document.getElementById('start-btn');
     const video = document.getElementById('bg-video');
-    const audio = document.getElementById('bg-audio');
     const wrapper = document.getElementById('lyrics-wrapper');
 
-    // Tạo các dòng lời bài hát đưa vào HTML
     lyricsData.forEach((item, index) => {
       const p = document.createElement('p');
       p.className = 'lyric-line';
@@ -168,24 +60,16 @@
       wrapper.appendChild(p);
     });
 
-    // Sự kiện khi bấm nút "Bấm để phát"
     startBtn.addEventListener('click', () => {
       startScreen.style.opacity = '0';
-      setTimeout(() => {
-        startScreen.style.display = 'none';
-      }, 600);
-      
+      setTimeout(() => { startScreen.style.display = 'none'; }, 600);
       video.play();
-      audio.play();
     });
 
-    // Đồng bộ chữ trượt lên theo thời gian nhạc
     let currentActiveIndex = -1;
 
-    audio.addEventListener('timeupdate', () => {
-      const currentTime = audio.currentTime;
-
-      // Tìm câu hát tương ứng với giây hiện tại
+    video.addEventListener('timeupdate', () => {
+      const currentTime = video.currentTime;
       let activeIndex = -1;
       for (let i = 0; i < lyricsData.length; i++) {
         if (currentTime >= lyricsData[i].time) {
@@ -195,21 +79,13 @@
         }
       }
 
-      // Nếu chuyển sang câu mới thì cập nhật hiệu ứng và trượt khung chữ lên
       if (activeIndex !== -1 && activeIndex !== currentActiveIndex) {
-        // Xóa class active ở câu cũ
         if (currentActiveIndex !== -1) {
           document.getElementById(`line-${currentActiveIndex}`).classList.remove('active');
         }
-
-        // Thêm class active vào câu mới
         const activeEl = document.getElementById(`line-${activeIndex}`);
         activeEl.classList.add('active');
-
-        // Tính toán khoảng cách trượt lên để câu đang hát luôn nằm giữa
-        const offset = activeEl.offsetTop;
-        wrapper.style.transform = `translateY(-${offset}px)`;
-
+        wrapper.style.transform = `translateY(-${activeEl.offsetTop}px)`;
         currentActiveIndex = activeIndex;
       }
     });
