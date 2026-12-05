@@ -78,13 +78,14 @@
     btn.innerText = '▶ Phát (bản mới)';
     btn.onclick = () => {
       document.getElementById('start-screen').style.display = 'none';
-      let n = 0;
+            let n = 0;
+      const ms = [2300, 2500, 2600, 2900, 2700, 2900, 2900, 4000, 1000];
       const show = () => {
         lines.forEach((p, i) => p.classList.toggle('active', i === n));
+        setTimeout(show, ms[n]);
         n = (n + 1) % lines.length;
       };
       show();
-      setInterval(show, 3000);
     };
   </script>
 </body>
