@@ -1,0 +1,128 @@
+"""Lyric kiểu Apple Music trên ảnh nền.
+
+Cài:   pip install pygame
+Chạy:  python apple_lyrics.py
+Cùng thư mục: nhac.mp3, loi.lrc, nen.jpg (không có ảnh thì nền xanh đêm).
+Phím:  Space = tạm dừng, F = toàn màn hình, Esc = thoát.
+"""
+import re
+import sys
+from pathlib import Path
+
+import pygame
+
+FOLDER = Path(__file__).parent
+MUSIC = FOLDER / "nhac.mp3"
+LRC = FOLDER / "loi.lrc"
+IMAGE = FOLDER / "nen.jpg"
+FADE = 0.5  # giây chuyển câu
+
+
+def read_lrc(path):
+    lines = []
+    for row in path.read_text(encoding="utf-8-sig").splitlines():
+        m = re.match(r"\[(\d+):(\d+(?:\.\d+)?)\](.*)", row.strip())
+        if m:
+            lines.append((int(m[1]) * 60 + float(m[2]), m[3].strip()))
+    return sorted(lines)
+
+
+def make_background(size):
+    w, h = size
+    if not IMAGE.exists():
+        surf = pygame.Surface(size)
+        surf.fill((14, 28, 46))
+        return surf
+    img = pygame.image.load(str(IMAGE)).convert()
+    scale = max(w / img.get_width(), h / img.get_height())
+    img = pygame.transform.smoothscale(
+        img, (round(img.get_width() * scale), round(img.get_height() * scale)))
+    surf = pygame.Surface(size)
+    surf.blit(img, img.get_rect(center=(w // 2, h // 2)))
+    shade = pygame.Surface(size)
+    shade.set_alpha(50)  # làm tối nhẹ cho dễ đọc
+    surf.blit(shade, (0, 0))
+    return surf
+
+
+def draw_text(screen, text, size, alpha, y):
+    """Vẽ chữ ở nửa phải màn hình, tự thu nhỏ nếu câu quá dài."""
+    if not text or alpha <= 0:
+        return
+    w = screen.get_width()
+    font = pygame.font.SysFont("palatinolinotype,timesnewroman,dejavuserif", size)
+    img = font.render(text, True, (245, 245, 245))
+    max_w = int(w * 0.52)
+    if img.get_width() > max_w:
+        ratio = max_w / img.get_width()
+        img = pygame.transform.smoothscale(
+            img, (max_w, round(img.get_height() * ratio)))
+    img.set_alpha(int(alpha))
+    screen.blit(img, img.get_rect(center=(int(w * 0.71), int(y))))
+
+
+def main():
+    for f in (MUSIC, LRC):
+        if not f.exists():
+            sys.exit(f"Thiếu file: {f.name}")
+    lines = read_lrc(LRC)
+    if not lines:
+        sys.exit("loi.lrc chưa có dòng nào đúng dạng [phút:giây]câu")
+
+    pygame.init()
+    screen = pygame.display.set_mode((1280, 720), pygame.RESIZABLE)
+    pygame.display.set_caption("Lyrics")
+    background = make_background(screen.get_size())
+    clock = pygame.time.Clock()
+    pygame.mixer.music.load(str(MUSIC))
+    pygame.mixer.music.play()
+    paused = False
+    running = True
+
+    while running:
+        for e in pygame.event.get():
+            if e.type == pygame.QUIT or (e.type == pygame.KEYDOWN and e.key == pygame.K_ESCAPE):
+                running = False
+            elif e.type == pygame.KEYDOWN and e.key == pygame.K_SPACE:
+                paused = not paused
+                (pygame.mixer.music.pause if paused else pygame.mixer.music.unpause)()
+            elif e.type == pygame.KEYDOWN and e.key == pygame.K_f:
+                pygame.display.toggle_fullscreen()
+
+        screen = pygame.display.get_surface()
+        if background.get_size() != screen.get_size():
+            background = make_background(screen.get_size())
+        screen.blit(background, (0, 0))
+
+        t = pygame.mixer.music.get_pos() / 1000
+        i = -1
+        while i + 1 < len(lines) and lines[i + 1][0] <= t:
+            i += 1
+
+        if i >= 0:
+            p = min((t - lines[i][0]) / FADE, 1)
+            p = p * p * (3 - 2 * p)  # chuyển động mượt
+        else:
+            p = 1
+
+        h = screen.get_height()
+        big, small, gap = h // 17, h // 25, h * 0.11
+        y = h * 0.52
+        if i > 0:  # câu cũ trôi lên và mờ dần
+            draw_text(screen, lines[i - 1][1], big, 255 * (1 - p), y - gap * p)
+        if i >= 0:  # câu đang hát
+            draw_text(screen, lines[i][1], big, 130 + 125 * p, y + gap * (1 - p))
+        if i + 1 < len(lines):  # câu kế tiếp
+            draw_text(screen, lines[i + 1][1], small, 130 * p, y + gap)
+
+        pygame.display.flip()
+        clock.tick(60)
+        if not paused and not pygame.mixer.music.get_busy():
+            running = False
+
+    pygame.quit()
+
+
+if __name__ == "__main__":
+    main()
+    
