@@ -65,57 +65,27 @@
       { time: 22.0, text: "Hào quang nhạt đi xé tan vòng tay" },
       { time: 25.5, text: "..." }
     ];
-
-    const startScreen = document.getElementById('start-screen');
-    const startBtn = document.getElementById('start-btn');
-    const audio = document.getElementById('bg-audio');
-    const wrapper = document.getElementById('lyrics-wrapper');
-
-    lyricsData.forEach((item, index) => {
+    const box = document.getElementById('lyrics-wrapper');
+    const lines = lyricsData.map(item => {
       const p = document.createElement('p');
       p.className = 'lyric-line';
-      p.id = `line-${index}`;
       p.innerText = item.text;
-      wrapper.appendChild(p);
+      box.appendChild(p);
+      return p;
     });
 
-    startBtn.addEventListener('click', () => {
-      startScreen.style.opacity = '0';
-      setTimeout(() => { startScreen.style.display = 'none'; }, 600);
-      audio.play();
-    });
-
-    let currentActiveIndex = -1;
-
-    audio.addEventListener('timeupdate', () => {
-      const currentTime = audio.currentTime;
-      let activeIndex = -1;
-      for (let i = 0; i < lyricsData.length; i++) {
-        if (currentTime >= lyricsData[i].time) {
-          activeIndex = i;
-        } else {
-          break;
-        }
-      }
-
-      if (activeIndex !== -1 && activeIndex !== currentActiveIndex) {
-        if (currentActiveIndex !== -1) {
-          document.getElementById(`line-${currentActiveIndex}`).classList.remove('active');
-        }
-        const activeEl = document.getElementById(`line-${activeIndex}`);
-        activeEl.classList.add('active');
-        wrapper.style.transform = `translateY(-${activeEl.offsetTop}px)`;
-        currentActiveIndex = activeIndex;
-      }
-    });
-startBtn.addEventListener('click', () => {
-  const start = Date.now();
-  Object.defineProperty(audio, 'currentTime', {
-    configurable: true,
-    get: () => ((Date.now() - start) / 1000) % 29
-  });
-  setInterval(() => audio.dispatchEvent(new Event('timeupdate')), 100);
-}, { once: true });
+    const btn = document.getElementById('start-btn');
+    btn.innerText = '▶ Phát (bản mới)';
+    btn.onclick = () => {
+      document.getElementById('start-screen').style.display = 'none';
+      let n = 0;
+      const show = () => {
+        lines.forEach((p, i) => p.classList.toggle('active', i === n));
+        n = (n + 1) % lines.length;
+      };
+      show();
+      setInterval(show, 3000);
+    };
   </script>
 </body>
 </html>
